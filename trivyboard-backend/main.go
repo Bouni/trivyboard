@@ -72,6 +72,7 @@ func setupHandlers(cfg *config.Config, store service.ScanRepository) *api.Handle
 		TrivyOpts:       trivyOpts,
 		ScannableRoots:  roots,
 		AllowedGitHosts: cfg.AllowedGitHosts,
+		MaxConcurrent:   cfg.ScanConcurrency,
 	}
 	jm := service.NewJobManager(jmOpts)
 

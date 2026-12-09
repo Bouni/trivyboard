@@ -63,6 +63,8 @@ services:
     environment:
       SCAN_MODE: "async"
       SCAN_PERSISTENCE: "sqlite"
+      # Max trivy scans running at once; further jobs (e.g. "Scan all images") wait queued.
+      SCAN_CONCURRENCY: "1"
       DATABASE_URL: "/data/trivyboard.db"
       # Comma-separated list of allowed root dirs for fs scans.
       # Empty = fs scans rejected. Set this to your project directories.

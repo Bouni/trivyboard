@@ -289,6 +289,34 @@ export interface ScanJobStatusResponse {
   job: ScanJob;
 }
 
+export interface SkippedImage {
+  image: string;
+  reason: string;
+}
+
+/** A "scan all images" batch: one scan job per local Docker image. */
+export interface ScanBatch {
+  id: string;
+  createdAt: number;
+  scanners?: string[];
+  jobs: ScanJob[];
+  skipped: SkippedImage[];
+  total: number;
+  pending: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  done: boolean;
+}
+
+export interface ScanBatchResponse {
+  batch: ScanBatch;
+}
+
+export interface ActiveBatchResponse {
+  batch: ScanBatch | null;
+}
+
 export interface CancelJobResponse {
   ok: boolean;
   error?: string;

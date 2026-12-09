@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,6 +23,9 @@ const (
 	DefaultScanTimeout   = 5 * time.Minute
 	DefaultScanTTL       = 24 * time.Hour
 	DefaultCleanupPeriod = 60 * time.Second
+	// DefaultScanConcurrency is how many trivy processes may run at once.
+	// Additional jobs wait in the "queued" state.
+	DefaultScanConcurrency = 1
 )
 
 // Persistence mode: "memory" (in-memory, scans lost on restart) or "sqlite"
@@ -76,6 +80,10 @@ type Config struct {
 	// ScanMode controls whether scans are synchronous ("sync") or
 	// asynchronous ("async") via the job manager. Default: "sync".
 	ScanMode string
+
+	// ScanConcurrency caps the number of trivy scans running at the same
+	// time (SCAN_CONCURRENCY). Further jobs stay queued. Default: 1.
+	ScanConcurrency int
 }
 
 // Load reads the configuration from the environment. It logs (slog) any
@@ -116,6 +124,15 @@ func Load() *Config {
 		slog.Warn("TRIVY_CACHE_DIR not set; using temp-dir default", "dir", cfg.TrivyCacheDir)
 	}
 
+	cfg.ScanConcurrency = DefaultScanConcurrency
+	if v := strings.TrimSpace(os.Getenv("SCAN_CONCURRENCY")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.ScanConcurrency = n
+		} else {
+			slog.Warn("invalid SCAN_CONCURRENCY; using default", "value", v, "default", DefaultScanConcurrency)
+		}
+	}
+
 	cfg.ScannableRoots = parseCSV(os.Getenv("SCANNABLE_ROOTS"))
 	cfg.AllowedGitHosts = parseCSV(os.Getenv("ALLOWED_GIT_HOSTS"))
 	cfg.CORSAllowedOrigins = parseCSV(os.Getenv("CORS_ALLOWED_ORIGINS"))
@@ -130,6 +147,7 @@ func Load() *Config {
 	slog.Info("scan configuration",
 		"persistence", cfg.Persistence,
 		"scanMode", cfg.ScanMode,
+		"scanConcurrency", cfg.ScanConcurrency,
 		"databaseURL", cfg.DatabaseURL,
 	)
 

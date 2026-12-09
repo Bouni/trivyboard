@@ -15,6 +15,7 @@ import { Label } from "@/components/ui/primitives";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/primitives";
 import ScanProgressPanel from "./ScanProgressPanel.vue";
+import ScanAllImagesPanel from "./ScanAllImagesPanel.vue";
 import {
   Container,
   Loader2,
@@ -49,6 +50,14 @@ const filtered = computed(() => {
       img.shortId?.toLowerCase().includes(q),
   );
 });
+
+// Images that "Scan all" will include (dangling <none> images are skipped).
+const scannableImageCount = computed(() =>
+    (imagesQuery.data.value?.data ?? []).filter((img) =>
+        (img.repoTags ?? []).some((t) => t && t !== "<none>:<none>") ||
+        (img.repoDigests ?? []).some((d) => d && !d.startsWith("<none>@")),
+    ).length,
+);
 
 const scanJob = useScanJob({
   onComplete: (job) => {
@@ -223,6 +232,13 @@ const SCANNER_OPTIONS = [
             </Button>
           </div>
         </div>
+
+        <!-- Scan every local image (server-side batch, sequential) -->
+        <ScanAllImagesPanel
+            :scanners="scanners"
+            :image-count="scannableImageCount"
+            :disabled="scanJob.isPending.value || imagesQuery.data.value?.source !== 'docker'"
+        />
 
         <!-- Scan progress panel -->
         <ScanProgressPanel

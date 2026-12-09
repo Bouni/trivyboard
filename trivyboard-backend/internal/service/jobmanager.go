@@ -56,6 +56,10 @@ type JobManagerOptions struct {
         TrivyOpts       ScanRunnerOptions
         ScannableRoots  []string
         AllowedGitHosts []string
+        // MaxConcurrent caps how many trivy scans run at the same time.
+        // Jobs beyond the limit stay "queued" until a slot frees up.
+        // 0 or less means unlimited (the previous behaviour).
+        MaxConcurrent int
 }
 
 // JobManager owns the async scan job lifecycle. Jobs live in memory —
@@ -66,6 +70,13 @@ type JobManager struct {
         cancels  map[string]context.CancelFunc
         store    ScanRepository
         opts     JobManagerOptions
+        // slots is a counting semaphore limiting concurrent scans; nil when
+        // MaxConcurrent <= 0 (unlimited).
+        slots    chan struct{}
+        // batches tracks "scan all images" batches (see batch.go).
+        batches  map[string]*ScanBatch
+        // batchMu serialises batch creation (check-then-create).
+        batchMu  sync.Mutex
 }
 
 // NewJobManager returns a ready-to-use manager.
@@ -73,12 +84,17 @@ func NewJobManager(opts JobManagerOptions) *JobManager {
         if opts.Store == nil {
                 panic("JobManagerOptions.Store is required")
         }
-        return &JobManager{
+        m := &JobManager{
                 jobs:    make(map[string]*ScanJob),
                 cancels: make(map[string]context.CancelFunc),
                 store:   opts.Store,
                 opts:    opts,
+                batches: make(map[string]*ScanBatch),
         }
+        if opts.MaxConcurrent > 0 {
+                m.slots = make(chan struct{}, opts.MaxConcurrent)
+        }
+        return m
 }
 
 // CreateJob validates the request, generates a job ID, stores the job with
@@ -137,14 +153,19 @@ func (m *JobManager) CreateJob(req ScanRequest) (*ScanJob, error) {
                 QueuedAt:   now,
         }
 
+        // Register the cancel func together with the job so a Cancel() that
+        // arrives before the worker goroutine is scheduled is not lost.
+        ctx, cancel := context.WithCancel(context.Background())
+
         m.mu.Lock()
         m.jobs[jobID] = job
+        m.cancels[jobID] = cancel
+        snapshot := *job
         m.mu.Unlock()
 
         // Launch the worker. The job ID doubles as the scan slot ID so the
         // resulting NormalizedScan.ID matches the job ID.
-        snapshot := *job
-        go m.run(job)
+        go m.run(ctx, cancel, job)
         return &snapshot, nil
 }
 
@@ -185,18 +206,31 @@ func (m *JobManager) Cancel(id string) bool {
 
 // run is the worker goroutine. It transitions the job through queued →
 // running → processing → completed/failed/cancelled.
-func (m *JobManager) run(job *ScanJob) {
-        ctx, cancel := context.WithCancel(context.Background())
+func (m *JobManager) run(ctx context.Context, cancel context.CancelFunc, job *ScanJob) {
         defer cancel()
-
-        m.mu.Lock()
-        m.cancels[job.ID] = cancel
-        m.mu.Unlock()
         defer func() {
                 m.mu.Lock()
                 delete(m.cancels, job.ID)
                 m.mu.Unlock()
         }()
+
+        // Wait for a free scan slot. The job stays "queued" meanwhile and can
+        // still be cancelled.
+        if m.slots != nil {
+                select {
+                case m.slots <- struct{}{}:
+                        defer func() { <-m.slots }()
+                case <-ctx.Done():
+                        completedAt := time.Now().UnixMilli()
+                        m.transition(job, func(j *ScanJob) {
+                                j.Status = StatusCancelled
+                                j.CompletedAt = &completedAt
+                                j.Error = "scan cancelled by user"
+                        })
+                        slog.Info("queued scan job cancelled", "id", job.ID, "target", job.Value)
+                        return
+                }
+        }
 
         // Mark running.
         startedAt := time.Now().UnixMilli()

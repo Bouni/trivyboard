@@ -93,6 +93,13 @@ func RegisterRoutes(mux *http.ServeMux, h *Handlers) {
         mux.HandleFunc("GET /api/scans/{id}/status", h.GetScanStatus)
         mux.HandleFunc("POST /api/scans/{id}/cancel", h.CancelScan)
 
+        // "Scan all images" batches. Kept under /api/batches so the patterns
+        // don't overlap with /api/scans/{id}/...
+        mux.HandleFunc("POST /api/batches/images", h.CreateImageBatch)
+        mux.HandleFunc("GET /api/batches/active", h.GetActiveBatch)
+        mux.HandleFunc("GET /api/batches/{id}", h.GetBatch)
+        mux.HandleFunc("POST /api/batches/{id}/cancel", h.CancelBatch)
+
         mux.HandleFunc("GET /api/scans", h.ListScans)
         mux.HandleFunc("GET /api/scans/{id}", h.GetScan)
         mux.HandleFunc("GET /api/scans/{id}/summary", h.GetScanSummary)

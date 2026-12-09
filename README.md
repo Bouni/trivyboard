@@ -30,6 +30,7 @@ Scan Docker images, filesystems, and Git repositories; then triage vulnerabiliti
 
 ### Three Ways to Scan
 - **Docker Image** - list local Docker images (via Docker Engine API) and scan one with `trivy image`
+- **Scan all images** - one click queues a scan of every local Docker image; scans run one after another on the server (`SCAN_CONCURRENCY`, default 1) with live progress, and keep running if you close the page
 - **Filesystem** - scan a directory with `trivy fs`
 - **Repository** - scan a Git URL or local repo with `trivy repo`
 - **Upload** - drop an existing `trivy --format json` report file

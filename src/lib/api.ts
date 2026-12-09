@@ -1,4 +1,5 @@
 import type {
+  ActiveBatchResponse,
   ApiError,
   CancelJobResponse,
   CreateScanJobResponse,
@@ -9,6 +10,7 @@ import type {
   ScanListEntry,
   ScanMeta,
   ScanRunRequest,
+  ScanBatchResponse,
   ScanRunResponse,
   ScanSummary,
   TargetsResponse,
@@ -229,6 +231,39 @@ export const api = {
 
   async cancelJob(jobId: string): Promise<CancelJobResponse> {
     const res = await fetch(withPort(`/scans/${encodeURIComponent(jobId)}/cancel`), {
+      method: "POST",
+    });
+    if (!res.ok) throw await parseError(res);
+    return res.json();
+  },
+
+  /** Queue a scan of every local Docker image (runs sequentially server-side). */
+  async createImageBatch(scanners?: string[]): Promise<ScanBatchResponse> {
+    const res = await fetch(withPort("/batches/images"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scanners }),
+    });
+    if (!res.ok) throw await parseError(res);
+    return res.json();
+  },
+
+  async getActiveBatch(): Promise<ActiveBatchResponse> {
+    const res = await fetch(withPort("/batches/active"), { cache: "no-store" });
+    if (!res.ok) throw await parseError(res);
+    return res.json();
+  },
+
+  async getBatch(batchId: string): Promise<ScanBatchResponse> {
+    const res = await fetch(withPort(`/batches/${encodeURIComponent(batchId)}`), {
+      cache: "no-store",
+    });
+    if (!res.ok) throw await parseError(res);
+    return res.json();
+  },
+
+  async cancelBatch(batchId: string): Promise<CancelJobResponse> {
+    const res = await fetch(withPort(`/batches/${encodeURIComponent(batchId)}/cancel`), {
       method: "POST",
     });
     if (!res.ok) throw await parseError(res);
