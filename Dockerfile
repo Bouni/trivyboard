@@ -11,10 +11,15 @@ COPY src ./src
 ENV NODE_ENV=production
 RUN bun run build
 
-FROM nginxinc/nginx-unprivileged:1.30-alpine
+FROM nginxinc/nginx-unprivileged:1.31-alpine
 
 LABEL org.opencontainers.image.title="trivyboard-frontend" \
       org.opencontainers.image.source="https://github.com/fatihsaracoglu/trivyboard"
+
+# Pick up Alpine security fixes not yet in the upstream nginx image
+USER root
+RUN apk upgrade --no-cache
+USER 101
 
 COPY --from=build --chown=nginx:nginx /app/dist /usr/share/nginx/html
 

@@ -19,7 +19,8 @@ LABEL org.opencontainers.image.title="trivyboard-backend" \
 
 ENV TRIVY_VERSION=0.74.0
 
-RUN apk add --no-cache ca-certificates tzdata wget \
+RUN apk upgrade --no-cache \
+ && apk add --no-cache ca-certificates tzdata wget \
  && wget -q "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
  && wget -q "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_checksums.txt" \
  && grep "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz\$" "trivy_${TRIVY_VERSION}_checksums.txt" | sha256sum -c - \
