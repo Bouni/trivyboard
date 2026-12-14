@@ -76,8 +76,19 @@ async function loadSummaries(list: ScanListEntry[]) {
   }
 }
 
+// Statistics reflect the current state: only the newest scan of each artifact
+// counts, older re-scans of the same artifact are ignored.
+const currentScans = computed<ScanListEntry[]>(() => {
+  const latest = new Map<string, ScanListEntry>();
+  for (const entry of scanList.value ?? []) {
+    const prev = latest.get(entry.artifactName);
+    if (!prev || entry.uploadedAt > prev.uploadedAt) latest.set(entry.artifactName, entry);
+  }
+  return [...latest.values()];
+});
+
 watch(
-  () => scanList.value,
+  () => currentScans.value,
   (list) => {
     if (list && list.length) {
       void loadSummaries(list);
@@ -101,7 +112,7 @@ interface AggregatedPkg {
   scans: Set<string>;
 }
 
-const totalScans = computed(() => scanList.value?.length ?? 0);
+const totalScans = computed(() => currentScans.value.length);
 const totalOccurrences = computed(() =>
   summaries.value.reduce((acc, s) => acc + s.vulnerabilityOccurrences, 0),
 );
@@ -355,19 +366,19 @@ function artifactTypeLabel(t: string | null): string {
     <template v-else>
       <!-- 1. KPI cards -->
       <div class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <KpiCard label="Total Scans" :value="totalScans" accent="neutral" :icon="Radar" hint="Stored reports" />
+        <KpiCard label="Artifacts" :value="totalScans" accent="neutral" :icon="Radar" hint="Latest scan each" />
         <KpiCard label="Total Vulns" :value="totalOccurrences" accent="neutral" :icon="Boxes" hint="Occurrences" />
-        <KpiCard label="Unique CVEs" :value="uniqueCves" accent="sky" :icon="AlertCircle" hint="Distinct IDs" />
-        <KpiCard label="Critical" :value="totalCritical" accent="critical" :icon="Flame" hint="Across all scans" />
+        <KpiCard label="Unique CVEs" :value="uniqueCves" accent="sky" :icon="AlertCircle" hint="Distinct per artifact" />
+        <KpiCard label="Critical" :value="totalCritical" accent="critical" :icon="Flame" hint="Current state" />
         <KpiCard label="Fixable" :value="totalFixable" accent="emerald" :icon="Wrench" hint="Have a fix version" />
-        <KpiCard label="Avg Crit/Scan" :value="avgCritical.toFixed(1)" accent="high" :icon="AlertTriangle" hint="Per scan avg" />
+        <KpiCard label="Avg Crit/Artifact" :value="avgCritical.toFixed(1)" accent="high" :icon="AlertTriangle" hint="Per artifact avg" />
       </div>
 
       <!-- 2. Aggregate severity bar -->
       <Card class="mb-4">
         <CardHeader class="pb-3">
           <CardTitle>Severity breakdown</CardTitle>
-          <CardDescription>Across {{ formatNumber(totalScans) }} scans, {{ formatNumber(severityTotal) }} total vulnerabilities</CardDescription>
+          <CardDescription>Latest scan of {{ formatNumber(totalScans) }} artifacts, {{ formatNumber(severityTotal) }} total vulnerabilities</CardDescription>
         </CardHeader>
         <CardContent>
           <div class="flex h-7 w-full overflow-hidden rounded-md border border-border">
@@ -409,8 +420,8 @@ function artifactTypeLabel(t: string | null): string {
       <!-- 3. Scans over time -->
       <Card class="mb-4">
         <CardHeader class="pb-3">
-          <CardTitle>Scans over time</CardTitle>
-          <CardDescription>One bar per scan, ordered by upload time. Color reflects critical count. Click to open.</CardDescription>
+          <CardTitle>Latest scans</CardTitle>
+          <CardDescription>One bar per artifact (its latest scan), ordered by upload time. Color reflects critical count. Click to open.</CardDescription>
         </CardHeader>
         <CardContent>
           <div v-if="timeline.length === 0" class="py-8 text-center text-xs text-muted-foreground">
@@ -458,7 +469,7 @@ function artifactTypeLabel(t: string | null): string {
       <Card class="mb-4 overflow-hidden">
         <CardHeader class="pb-3">
           <CardTitle>Top vulnerable artifacts</CardTitle>
-          <CardDescription>All scans sorted by total vulnerability count. Click a row to open its dashboard.</CardDescription>
+          <CardDescription>Latest scan of each artifact, sorted by total vulnerability count. Click a row to open its dashboard.</CardDescription>
         </CardHeader>
         <Table>
           <TableHeader>
@@ -515,7 +526,7 @@ function artifactTypeLabel(t: string | null): string {
         <!-- Top packages -->
         <Card class="lg:col-span-2 overflow-hidden">
           <CardHeader class="pb-3">
-            <CardTitle>Top packages across all scans</CardTitle>
+            <CardTitle>Top packages across all artifacts</CardTitle>
             <CardDescription>Aggregated by package name, top 10. Click a row to open the scan where it was first found.</CardDescription>
           </CardHeader>
           <Table>

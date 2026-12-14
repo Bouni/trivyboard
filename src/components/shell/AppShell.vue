@@ -53,7 +53,7 @@ const currentTitle = computed(() => {
     scan: { title: "Run Scan", subtitle: "Scan docker images, filesystems, or git repositories with Trivy" },
     scans: { title: "Scans", subtitle: "All uploaded and scanned reports" },
     search: { title: "Global Search", subtitle: "Find a CVE or package across all your scans" },
-    stats: { title: "Statistics", subtitle: "Aggregate metrics across all scans" },
+    stats: { title: "Statistics", subtitle: "Current state: latest scan of each artifact" },
     dashboard: { title: "Dashboard", subtitle: "Executive summary and KPIs" },
     packages: { title: "Packages", subtitle: "Vulnerabilities grouped by package" },
     targets: { title: "Targets", subtitle: "Vulnerabilities grouped by target" },
