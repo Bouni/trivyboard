@@ -15,6 +15,7 @@ import {
   AlertCircle,
   Loader2,
   Radar,
+  Ghost,
 } from "@lucide/vue";
 import Button from "@/components/ui/Button.vue";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
@@ -41,7 +42,13 @@ import {
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import KpiCard from "@/components/common/KpiCard.vue";
-import type { ScanListEntry, ScanSummary, SeverityCounts, Severity } from "@/lib/types";
+import type {
+  DockerImagesResponse,
+  ScanListEntry,
+  ScanSummary,
+  SeverityCounts,
+  Severity,
+} from "@/lib/types";
 
 const router = useRouter();
 
@@ -53,6 +60,42 @@ const {
   error: scanListErr,
   refetch,
 } = useApi<ScanListEntry[]>(() => api.listScans(), () => [], { refetchInterval: 30_000 });
+
+// ---- local Docker images, to flag scanned images that no longer exist ----
+const { data: dockerImages, isError: dockerImagesError } = useApi<DockerImagesResponse>(
+  () => api.listDockerImages(),
+  () => [],
+  { refetchInterval: 60_000 },
+);
+
+// Normalize an image reference so "grafana/grafana", "docker.io/grafana/grafana:latest"
+// and "grafana/grafana:latest" compare equal.
+function normalizeImageRef(ref: string): string {
+  let r = ref.trim().replace(/^(index\.)?docker\.io\//, "");
+  if (!r.includes("/") || r.startsWith("library/")) r = r.replace(/^library\//, "");
+  if (r.includes("@")) return r;
+  const lastSegment = r.slice(r.lastIndexOf("/") + 1);
+  return lastSegment.includes(":") ? r : `${r}:latest`;
+}
+
+// null = presence unknown (Docker API unavailable): nothing gets flagged then.
+const presentImageRefs = computed<Set<string> | null>(() => {
+  const res = dockerImages.value;
+  if (dockerImagesError.value || !res || res.source === "unavailable") return null;
+  const refs = new Set<string>();
+  for (const img of res.data ?? []) {
+    for (const t of img.repoTags ?? []) refs.add(normalizeImageRef(t));
+    for (const d of img.repoDigests ?? []) refs.add(normalizeImageRef(d));
+    if (img.id) refs.add(img.id);
+  }
+  return refs;
+});
+
+function isImageGone(artifactName: string, artifactType: string | null): boolean {
+  const refs = presentImageRefs.value;
+  if (!refs || artifactType !== "container_image") return false;
+  return !refs.has(normalizeImageRef(artifactName)) && !refs.has(artifactName);
+}
 
 // ---- fetch summaries in parallel ----
 const summaries = ref<ScanSummary[]>([]);
@@ -184,6 +227,7 @@ interface TimelineBar {
   high: number;
   color: string;
   heightPct: number;
+  gone: boolean;
 }
 
 const timeline = computed<TimelineBar[]>(() => {
@@ -207,6 +251,7 @@ const timeline = computed<TimelineBar[]>(() => {
       high: s.severity.high,
       color,
       heightPct: Math.max(4, (total / maxTotal) * 100),
+      gone: isImageGone(s.artifactName, s.artifactType),
     };
   });
 });
@@ -221,6 +266,7 @@ interface ArtifactRow {
   high: number;
   fixable: number;
   uploadedAt: number;
+  gone: boolean;
 }
 
 const topArtifacts = computed<ArtifactRow[]>(() =>
@@ -234,9 +280,12 @@ const topArtifacts = computed<ArtifactRow[]>(() =>
       high: s.severity.high,
       fixable: s.fixable,
       uploadedAt: s.uploadedAt,
+      gone: isImageGone(s.artifactName, s.artifactType),
     }))
     .sort((a, b) => b.total - a.total),
 );
+
+const goneCount = computed(() => topArtifacts.value.filter((r) => r.gone).length);
 
 // ---- top packages across scans ----
 const aggregatedPackages = computed<AggregatedPkg[]>(() => {
@@ -433,7 +482,7 @@ function artifactTypeLabel(t: string | null): string {
               :key="bar.scanId"
               type="button"
               class="group flex h-full w-20 shrink-0 flex-col justify-end focus:outline-none"
-              :title="`${bar.artifactName} — ${bar.total} vulns, ${bar.critical} critical, ${formatTimestamp(bar.uploadedAt)}`"
+              :title="`${bar.artifactName}${bar.gone ? ' (image no longer present)' : ''} — ${bar.total} vulns, ${bar.critical} critical, ${formatTimestamp(bar.uploadedAt)}`"
               @click="openScan(bar.scanId)"
             >
               <div class="relative flex w-full justify-center">
@@ -444,10 +493,16 @@ function artifactTypeLabel(t: string | null): string {
                 </span>
               </div>
               <div
-                class="w-full rounded-t-md transition-all group-hover:brightness-110"
+                :class="cn(
+                  'w-full rounded-t-md transition-all group-hover:brightness-110',
+                  bar.gone && 'opacity-30 outline-dashed outline-1 outline-muted-foreground',
+                )"
                 :style="{ height: `${bar.heightPct}%`, backgroundColor: bar.color }"
               />
-              <span class="mt-1 block truncate text-center text-[9px] text-muted-foreground" :title="bar.artifactName">
+              <span
+                :class="cn('mt-1 block truncate text-center text-[9px] text-muted-foreground', bar.gone && 'line-through')"
+                :title="bar.artifactName"
+              >
                 {{ bar.artifactName.slice(0, 8) }}{{ bar.artifactName.length > 8 ? "…" : "" }}
               </span>
               <span class="block text-center font-mono text-[9px] text-muted-foreground">
@@ -461,6 +516,10 @@ function artifactTypeLabel(t: string | null): string {
             <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-sm bg-amber-500" /> 1–2</span>
             <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-sm bg-orange-500" /> 3–5</span>
             <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-sm bg-red-600" /> 6+</span>
+            <span v-if="goneCount > 0" class="inline-flex items-center gap-1">
+              <span class="h-2 w-2 rounded-sm bg-muted-foreground opacity-30 outline-dashed outline-1 outline-muted-foreground" />
+              image no longer present
+            </span>
           </div>
         </CardContent>
       </Card>
@@ -469,7 +528,12 @@ function artifactTypeLabel(t: string | null): string {
       <Card class="mb-4 overflow-hidden">
         <CardHeader class="pb-3">
           <CardTitle>Top vulnerable artifacts</CardTitle>
-          <CardDescription>Latest scan of each artifact, sorted by total vulnerability count. Click a row to open its dashboard.</CardDescription>
+          <CardDescription>
+            Latest scan of each artifact, sorted by total vulnerability count. Click a row to open its dashboard.
+            <template v-if="goneCount > 0">
+              {{ goneCount }} {{ goneCount === 1 ? "image is" : "images are" }} no longer present locally (marked, still counted).
+            </template>
+          </CardDescription>
         </CardHeader>
         <Table>
           <TableHeader>
@@ -487,7 +551,7 @@ function artifactTypeLabel(t: string | null): string {
             <TableRow
               v-for="row in topArtifacts"
               :key="row.scanId"
-              class="cursor-pointer"
+              :class="cn('cursor-pointer', row.gone && 'opacity-60')"
               @click="openScan(row.scanId)"
             >
               <TableCell>
@@ -495,7 +559,18 @@ function artifactTypeLabel(t: string | null): string {
                   <div class="flex h-7 w-7 items-center justify-center rounded-md bg-muted text-muted-foreground">
                     <Layers class="h-3.5 w-3.5" />
                   </div>
-                  <span class="truncate text-sm font-medium text-foreground" :title="row.artifactName">{{ row.artifactName }}</span>
+                  <span
+                    :class="cn('truncate text-sm font-medium text-foreground', row.gone && 'line-through decoration-muted-foreground')"
+                    :title="row.artifactName"
+                  >{{ row.artifactName }}</span>
+                  <Badge
+                    v-if="row.gone"
+                    variant="outline"
+                    class="shrink-0 gap-1 font-normal text-muted-foreground"
+                    title="This image is no longer present in the local Docker image store"
+                  >
+                    <Ghost class="h-3 w-3" />no longer present
+                  </Badge>
                 </div>
               </TableCell>
               <TableCell>
