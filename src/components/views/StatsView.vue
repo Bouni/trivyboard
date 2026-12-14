@@ -16,8 +16,12 @@ import {
   Loader2,
   Radar,
   Ghost,
+  Trash2,
 } from "@lucide/vue";
 import Button from "@/components/ui/Button.vue";
+import Checkbox from "@/components/ui/Checkbox.vue";
+import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
+import { useToast } from "@/composables/useToast";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Badge, Skeleton } from "@/components/ui/primitives";
 import {
@@ -62,7 +66,11 @@ const {
 } = useApi<ScanListEntry[]>(() => api.listScans(), () => [], { refetchInterval: 30_000 });
 
 // ---- local Docker images, to flag scanned images that no longer exist ----
-const { data: dockerImages, isError: dockerImagesError } = useApi<DockerImagesResponse>(
+const {
+  data: dockerImages,
+  isError: dockerImagesError,
+  isLoading: dockerImagesLoading,
+} = useApi<DockerImagesResponse>(
   () => api.listDockerImages(),
   () => [],
   { refetchInterval: 60_000 },
@@ -143,7 +151,66 @@ watch(
 );
 
 // ---- aggregation ----
-const isLoading = computed(() => scanListLoading.value || summariesLoading.value);
+const isLoading = computed(
+  () => scanListLoading.value || summariesLoading.value || dockerImagesLoading.value,
+);
+
+// ---- removed images: hidden by default, never counted in totals ----
+const SHOW_REMOVED_KEY = "trivyboard.stats.showRemoved";
+const showRemoved = ref(localStorage.getItem(SHOW_REMOVED_KEY) === "1");
+watch(showRemoved, (v) => localStorage.setItem(SHOW_REMOVED_KEY, v ? "1" : "0"));
+
+// Summaries of artifacts whose image still exists: the basis for all totals.
+const presentSummaries = computed(() =>
+  summaries.value.filter((s) => !isImageGone(s.artifactName, s.artifactType)),
+);
+// What the per-artifact chart and table show.
+const visibleSummaries = computed(() =>
+  showRemoved.value ? summaries.value : presentSummaries.value,
+);
+const goneCount = computed(
+  () => currentScans.value.filter((e) => isImageGone(e.artifactName, e.artifactType)).length,
+);
+
+// Stale = every scan of a removed image, plus superseded (older) scans of the rest.
+const staleScans = computed<ScanListEntry[]>(() => {
+  const latestIds = new Set(currentScans.value.map((e) => e.id));
+  return (scanList.value ?? []).filter(
+    (e) => !latestIds.has(e.id) || isImageGone(e.artifactName, e.artifactType),
+  );
+});
+const staleSupersededCount = computed(
+  () => staleScans.value.filter((e) => !isImageGone(e.artifactName, e.artifactType)).length,
+);
+
+const { toast } = useToast();
+const confirmStaleOpen = ref(false);
+const deletingStale = ref(false);
+
+async function deleteStaleScans() {
+  const targets = [...staleScans.value];
+  deletingStale.value = true;
+  let failed = 0;
+  // sequential: keeps the SQLite backend from being hammered with parallel deletes
+  for (const entry of targets) {
+    try {
+      await api.deleteScan(entry.id);
+    } catch {
+      failed++;
+    }
+  }
+  deletingStale.value = false;
+  confirmStaleOpen.value = false;
+  const deleted = targets.length - failed;
+  if (failed === 0) {
+    toast.success("Stale scans deleted", { description: `${deleted} scan${deleted === 1 ? "" : "s"} removed` });
+  } else {
+    toast.error("Some scans could not be deleted", {
+      description: `${deleted} deleted, ${failed} failed`,
+    });
+  }
+  await refetch();
+}
 
 interface AggregatedPkg {
   package: string;
@@ -155,21 +222,21 @@ interface AggregatedPkg {
   scans: Set<string>;
 }
 
-const totalScans = computed(() => currentScans.value.length);
+const totalScans = computed(() => currentScans.value.length - goneCount.value);
 const totalOccurrences = computed(() =>
-  summaries.value.reduce((acc, s) => acc + s.vulnerabilityOccurrences, 0),
+  presentSummaries.value.reduce((acc, s) => acc + s.vulnerabilityOccurrences, 0),
 );
 const uniqueCves = computed(() =>
-  summaries.value.reduce((acc, s) => acc + s.uniqueVulnerabilityIds, 0),
+  presentSummaries.value.reduce((acc, s) => acc + s.uniqueVulnerabilityIds, 0),
 );
 const totalCritical = computed(() =>
-  summaries.value.reduce((acc, s) => acc + s.severity.critical, 0),
+  presentSummaries.value.reduce((acc, s) => acc + s.severity.critical, 0),
 );
 const totalHigh = computed(() =>
-  summaries.value.reduce((acc, s) => acc + s.severity.high, 0),
+  presentSummaries.value.reduce((acc, s) => acc + s.severity.high, 0),
 );
 const totalFixable = computed(() =>
-  summaries.value.reduce((acc, s) => acc + s.fixable, 0),
+  presentSummaries.value.reduce((acc, s) => acc + s.fixable, 0),
 );
 const avgCritical = computed(() =>
   totalScans.value > 0 ? totalCritical.value / totalScans.value : 0,
@@ -185,7 +252,7 @@ interface SeveritySlice {
 
 const severityTotals = computed<SeverityCounts>(() => {
   const out: SeverityCounts = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 };
-  for (const s of summaries.value) {
+  for (const s of presentSummaries.value) {
     out.critical += s.severity.critical;
     out.high += s.severity.high;
     out.medium += s.severity.medium;
@@ -231,7 +298,7 @@ interface TimelineBar {
 }
 
 const timeline = computed<TimelineBar[]>(() => {
-  const sorted = [...summaries.value].sort((a, b) => a.uploadedAt - b.uploadedAt);
+  const sorted = [...visibleSummaries.value].sort((a, b) => a.uploadedAt - b.uploadedAt);
   if (!sorted.length) return [];
   const maxTotal = Math.max(...sorted.map((s) => s.vulnerabilityOccurrences), 1);
   return sorted.map((s) => {
@@ -270,7 +337,7 @@ interface ArtifactRow {
 }
 
 const topArtifacts = computed<ArtifactRow[]>(() =>
-  [...summaries.value]
+  [...visibleSummaries.value]
     .map((s) => ({
       scanId: s.scanId,
       artifactName: s.artifactName,
@@ -285,12 +352,10 @@ const topArtifacts = computed<ArtifactRow[]>(() =>
     .sort((a, b) => b.total - a.total),
 );
 
-const goneCount = computed(() => topArtifacts.value.filter((r) => r.gone).length);
-
 // ---- top packages across scans ----
 const aggregatedPackages = computed<AggregatedPkg[]>(() => {
   const byName = new Map<string, AggregatedPkg>();
-  for (const s of summaries.value) {
+  for (const s of presentSummaries.value) {
     for (const p of s.topPackages) {
       let entry = byName.get(p.package);
       if (!entry) {
@@ -338,13 +403,13 @@ const scannerUsage = computed<ScannerBar[]>(() => {
     license: { label: "Licenses", color: "bg-cyan-500" },
   };
   const counts: Record<string, number> = { vuln: 0, misconfig: 0, secret: 0, license: 0 };
-  for (const s of summaries.value) {
+  for (const s of presentSummaries.value) {
     if (s.scanners.includes("vuln")) counts.vuln++;
     if (s.scanners.includes("misconfig") || s.scanners.includes("misconfiguration")) counts.misconfig++;
     if (s.scanners.includes("secret")) counts.secret++;
     if (s.scanners.includes("license")) counts.license++;
   }
-  const totalScansCount = Math.max(1, summaries.value.length);
+  const totalScansCount = Math.max(1, presentSummaries.value.length);
   return Object.entries(categories).map(([key, meta]) => ({
     key,
     label: meta.label,
@@ -396,7 +461,7 @@ function artifactTypeLabel(t: string | null): string {
     </Card>
 
     <!-- Empty state -->
-    <Card v-else-if="!totalScans" class="border-dashed">
+    <Card v-else-if="!currentScans.length" class="border-dashed">
       <div class="flex flex-col items-center justify-center px-6 py-16 text-center">
         <div class="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-muted text-muted-foreground">
           <BarChart3 class="h-6 w-6" />
@@ -413,9 +478,28 @@ function artifactTypeLabel(t: string | null): string {
     </Card>
 
     <template v-else>
+      <!-- 0. Toolbar: removed-images toggle, stale-scan cleanup -->
+      <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <label class="inline-flex cursor-pointer select-none items-center gap-2 text-sm text-muted-foreground">
+          <Checkbox v-model="showRemoved" />
+          Show removed images
+          <span class="font-mono text-xs tabular-nums">({{ goneCount }})</span>
+        </label>
+        <Button
+          variant="outline"
+          size="sm"
+          :disabled="staleScans.length === 0 || deletingStale"
+          @click="confirmStaleOpen = true"
+        >
+          <Trash2 class="h-3.5 w-3.5" />
+          Delete stale scans
+          <span class="font-mono text-xs tabular-nums">({{ staleScans.length }})</span>
+        </Button>
+      </div>
+
       <!-- 1. KPI cards -->
       <div class="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <KpiCard label="Artifacts" :value="totalScans" accent="neutral" :icon="Radar" hint="Latest scan each" />
+        <KpiCard label="Artifacts" :value="totalScans" accent="neutral" :icon="Radar" hint="Present, latest scan each" />
         <KpiCard label="Total Vulns" :value="totalOccurrences" accent="neutral" :icon="Boxes" hint="Occurrences" />
         <KpiCard label="Unique CVEs" :value="uniqueCves" accent="sky" :icon="AlertCircle" hint="Distinct per artifact" />
         <KpiCard label="Critical" :value="totalCritical" accent="critical" :icon="Flame" hint="Current state" />
@@ -516,7 +600,7 @@ function artifactTypeLabel(t: string | null): string {
             <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-sm bg-amber-500" /> 1–2</span>
             <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-sm bg-orange-500" /> 3–5</span>
             <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-sm bg-red-600" /> 6+</span>
-            <span v-if="goneCount > 0" class="inline-flex items-center gap-1">
+            <span v-if="goneCount > 0 && showRemoved" class="inline-flex items-center gap-1">
               <span class="h-2 w-2 rounded-sm bg-muted-foreground opacity-30 outline-dashed outline-1 outline-muted-foreground" />
               image no longer present
             </span>
@@ -530,8 +614,11 @@ function artifactTypeLabel(t: string | null): string {
           <CardTitle>Top vulnerable artifacts</CardTitle>
           <CardDescription>
             Latest scan of each artifact, sorted by total vulnerability count. Click a row to open its dashboard.
-            <template v-if="goneCount > 0">
-              {{ goneCount }} {{ goneCount === 1 ? "image is" : "images are" }} no longer present locally (marked, still counted).
+            <template v-if="goneCount > 0 && showRemoved">
+              Removed images are marked and not counted in the totals.
+            </template>
+            <template v-else-if="goneCount > 0">
+              {{ goneCount }} removed {{ goneCount === 1 ? "image is" : "images are" }} hidden.
             </template>
           </CardDescription>
         </CardHeader>
@@ -696,5 +783,16 @@ function artifactTypeLabel(t: string | null): string {
         </Card>
       </div>
     </template>
+
+    <ConfirmDialog
+      :open="confirmStaleOpen"
+      title="Delete stale scans?"
+      :message="`This permanently deletes ${staleScans.length} stored scan${staleScans.length === 1 ? '' : 's'}: ${staleScans.length - staleSupersededCount} of images that are no longer present and ${staleSupersededCount} superseded by a newer scan of the same artifact. The latest scan of every present image is kept.`"
+      confirm-label="Delete"
+      variant="destructive"
+      :loading="deletingStale"
+      @confirm="deleteStaleScans"
+      @cancel="confirmStaleOpen = false"
+    />
   </div>
 </template>
